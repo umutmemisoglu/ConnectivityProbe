@@ -234,14 +234,54 @@ env:
 Her pod, ConnectivityProbe'un değil **sizin uygulamanızın** sürümünü bildirir. Hiçbir ayar gerekmez:
 
 - **Sürüm:** `Start`'ı çağıran assembly'nin `AssemblyInformationalVersion` ve `AssemblyVersion` değerlerinden büyük olanı
-  (`+commit` eki atılır). Her zamanki gibi verin: `.csproj` içinde `<Version>1.4.0</Version>` veya CI'da
+  (`+commit` eki ayrıca bildirilir, aşağıya bakın). Her zamanki gibi verin: `.csproj` içinde `<Version>1.4.0</Version>` veya CI'da
   `dotnet publish -p:Version=1.4.0`.
 - **Build:** assembly'nin MVID'sinin ilk 8 karakteri; derleyicinin her derlemede ürettiği benzersiz kimlik. Sürümü aynı
   ama build'i farklı iki pod ayrı ayrı derlenmiştir.
 - **Build tarihi:** assembly dosyasının tarihi.
+- **Commit (2.5+):** uygulamanın derlendiği git commit'i. Kaynaklar bir git deposundaysa .NET 8+ SDK bunu
+  `AssemblyInformationalVersion`'a yazar (`1.0.0+3f9c2a1…`). Docker build'inde bunun için `.git/HEAD`, `.git/config` ve
+  `.git/refs` build context'inde olmalı, yani `.dockerignore` bunları dışlamamalıdır. Yoksa şu değişkenlerden commit içeren
+  ilki kullanılır: `GIT_COMMIT`, `GIT_SHA`, `COMMIT_SHA`, `SOURCE_COMMIT`, `SOURCE_VERSION`, `VCS_REF`.
+- **Image (2.5+):** pod'un çalıştırdığı container image'ı, aşağıya bakın.
+
+Böylece sürüm numarası hiç artırılmasa bile her deploy ayırt edilir: `1.0.0 · 2025.12.04-7 · 3f9c2a1`
+(sürüm · image etiketi · commit).
 
 Monitor sürümü her kartta, uygulamanın detay penceresinde de sürümler × ağlar tablosu olarak gösterir. Diğerlerinden farklı
 sürüm veya build çalıştıran pod'lar işaretlenir (ör. rollout sırasında ya da deploy yalnızca bir cluster'a ulaştığında).
+
+### Image (2.5+)
+
+Container kendi image adını göremez. Bu yüzden kütüphane Kubernetes'te **kendi pod'unu** Kubernetes API'den okur
+(`GET /api/v1/namespaces/<ns>/pods/<pod>`, pod'un service account'uyla) ve image'ı (ör.
+`registry.example.com/shop/orders-api:2025.12.04-7`) ile digest'ini alır. Bunun için pod okuma yetkisi gerekir; çoğu
+cluster'da varsayılan olarak yoktur. Namespace başına bir kez verilir:
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: { name: connectivityprobe-read-pods, namespace: shop }
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: { name: connectivityprobe-read-pods, namespace: shop }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: connectivityprobe-read-pods }
+subjects:
+  - { kind: ServiceAccount, name: default, namespace: shop }   # pod'larınızın service account'u
+```
+
+Kubernetes bu yetkiyi pod'un yalnızca kendi tanımıyla sınırlayamaz: service account, namespace'teki tüm pod'ların tanımını
+(düz metin yazılmış ortam değişkeni değerleri dahil) okuyabilir. Bunu istemiyorsanız deploy'da ortam değişkeni verin: tam ad
+için `IMAGE`, `IMAGE_NAME`, `CONTAINER_IMAGE` ya da `DOCKER_IMAGE`; yalnızca etiket için `IMAGE_TAG`, `IMAGE_VERSION`,
+`APP_VERSION`, `SERVICE_VERSION`, `OTEL_SERVICE_VERSION`, `DD_VERSION`, `BUILD_NUMBER` ya da `BUILD_VERSION`.
+
+Yetki yoksa hiçbir şey bozulmaz: konsola tek satır yazılır, sürüm ve commit yine bildirilir, 30 dakikada bir yeniden denenir.
+Kapatmak için `o.ReadKubernetesImage = false`. .NET Framework'te yoktur.
 
 ---
 
@@ -478,6 +518,7 @@ ConnectivityProbeAgent.Start(url, key, "Orders API", o =>
 | `SettingsRefreshMinutes` | 10 | Ayarların yeniden okunma aralığı (dk). |
 | `HealthEnabled` / `HealthPort` | true / 29470 | Ayrı portta ConnectivityProbe health ucu (bkz. [Health ucu](#health-ucu-ve-bağlantı-grupları-23)). |
 | `ReportServedHosts` | true | Uygulamanın çağrıldığı sunucu adları bildirilir (ASP.NET Core); Monitor başka uygulamaların bağlantılarının hedefini bunlardan kesin olarak bulur (bkz. [Ingress arkasındaki servisler](#health-ucu-ve-bağlantı-grupları-23)). |
+| `ReadKubernetesImage` | true | Kubernetes'te pod'un image'ı Kubernetes API'den okunur (bkz. [Image](#image-25)). |
 | `AddGroup(ad, kelimeler…)` | — | Bağlantıları Monitor'de anahtar kelimeye göre gruplar. |
 
 `ConnectivityProbeAgent.Current` çalışan agent'ı döner (süreç başına bir tane); `LastContactUtc`, `LastRunUtc`,
@@ -489,10 +530,14 @@ ConnectivityProbeAgent.Start(url, key, "Orders API", o =>
 
 - Kütüphane **uygulamanızın HTTP pipeline'ına bir şey eklemez**. `MonitorUrl`'e dışarı doğru HTTP(S) isteği yapar ve
   2.3'ten itibaren kendi portunda salt okunur bir health ucu açar (`o.HealthEnabled = false` ile kapatılır).
+  Kubernetes'te ayrıca kendi pod'unu Kubernetes API'den okur (2.5+). Service account token'ı yalnızca oraya, sunucunun
+  sertifikası cluster'ın CA'sıyla doğrulandıktan sonra gönderilir; cevaptan yalnızca container adı, image ve digest
+  kullanılır. Kapatmak için `ReadKubernetesImage = false`.
 - Gönderdikleri: pod adı, makine adı, süreç kimliği, IP adresleri, işletim sistemi / .NET sürümü, uygulama adı / sürümü /
-  build'i, cluster parmak izi, namespace, kaynak ölçümleri (CPU, bellek, thread'ler, TCP soket sayıları, ağ byte sayaçları),
+  build'i / commit'i, container image'ı, cluster parmak izi, namespace, kaynak ölçümleri (CPU, bellek, thread'ler, TCP soket sayıları, ağ byte sayaçları),
   test sonuçları (TLS bağlantılarında sunucu sertifikasının sahibi, vereni ve tarihleri) ve yalnızca şu ortam değişkenleri: `POD_NAME`, `POD_NAMESPACE`, `POD_IP`,
-  `NODE_NAME`, `HOSTNAME`, `ASPNETCORE_ENVIRONMENT`, `DOTNET_ENVIRONMENT`, `APP_POOL_ID`. Başka hiçbir değişken okunmaz.
+  `NODE_NAME`, `HOSTNAME`, `ASPNETCORE_ENVIRONMENT`, `DOTNET_ENVIRONMENT`, `APP_POOL_ID`
+  ile [Sürümler ve build'ler](#sürümler-ve-buildler) bölümündeki commit ve image değişkenleri. Başka hiçbir değişken gönderilmez.
 - Pod yalnızca Monitor'de kendi uygulamasına bağlanmış bağlantıları test eder.
 - Monitor iç ağlar için tasarlanmıştır: kayıt açıktır ve uygulama anahtarı uygulamayı tanımlar ama şifre değildir. Monitor'ü
   yalnızca iç ağda, HTTPS arkasında yayınlayın.
@@ -534,6 +579,7 @@ Adımlar:
 
 | Sürüm | Öne çıkanlar |
 |---|---|
+| **2.5.0** | Pod'lar uygulamanın derlendiği git commit'ini ve çalıştırdıkları container image'ını bildirir; image Kubernetes API'den ya da ortam değişkeninden okunur, ayar gerekmez (`ReadKubernetesImage`). |
 | **2.4.0** | Ingress arkasındaki servisler kesin olarak tanınır: pod'lar uygulamanın çağrıldığı sunucu adlarını bildirir (ASP.NET Core, yalnızca okunur, ayar gerekmez), Monitor bunları başka uygulamaların bağlantı adresleriyle eşleştirir (`ReportServedHosts`). |
 | 2.3.0 | Her tür uygulamada ayrı portta health ucu (`http://<pod-ip>:29470/connectivityprobe/health`), ConnectivityProbe imzasıyla; Monitor pod sağlığını ve servislerin ConnectivityProbe kullanıp kullanmadığını sorgular. Bağlantı grupları (`o.AddGroup`). |
 | 2.2.0 | Ayarlardaki bağımlılıklar: `SettingsUrl` / `SettingsJson` / `Settings` verilirse içindeki veritabanları, kuyruklar ve servisler Monitor'de kendiliğinden tanımlanır (pod'dan yalnızca tür, sunucu ve port çıkar); değişiklik takibi ve isteğe bağlı protokol doğrulaması (RabbitMQ, Kafka, MongoDB, Redis, PostgreSQL, SQL Server, Kibana, Elasticsearch...). Monitor: isteğe bağlı MongoDB depolama. |

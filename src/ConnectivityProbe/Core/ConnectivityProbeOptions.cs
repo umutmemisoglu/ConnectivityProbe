@@ -78,6 +78,13 @@ namespace ConnectivityProbe
         public bool ReportServedHosts { get; set; } = true;
 
         /// <summary>
+        /// Kubernetes'te pod'un çalıştırdığı image (ör. registry.example.com/orders-api:1.4.2) Kubernetes API'den okunsun mu. Pod
+        /// yalnızca kendi tanımını service account token'ıyla ister; hiçbir şey değiştirmez. Service account'un pod okuma yetkisi
+        /// yoksa sessizce atlanır (image o zaman IMAGE / IMAGE_TAG gibi ortam değişkenlerinden okunur). Varsayılan: açık.
+        /// </summary>
+        public bool ReadKubernetesImage { get; set; } = true;
+
+        /// <summary>
         /// Monitor'de bağlantıların gruplanması: adresinde (host / URL) veya adında anahtar kelimelerden biri geçen bağlantılar
         /// uygulamanın detayında o grubun altında gösterilir. Örnek: <c>o.AddGroup("Ödeme servisleri", "pay", "billing")</c>.
         /// </summary>

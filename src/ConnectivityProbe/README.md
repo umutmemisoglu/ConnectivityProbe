@@ -27,6 +27,9 @@ That's all. Every pod then:
 - pulls the connections attached to its application in the Monitor and tests them over TCP from inside the pod,
 - reports your application's **version and build** (from its assembly) and its **cluster** (Kubernetes service-account
   CA fingerprint and pod network, e.g. `10.42.0.0/16`),
+- reports the **git commit** it was built from and the **container image** it runs, so every deploy can be told apart even if
+  the version number never changes (2.5+; reading the image from the Kubernetes API needs permission to get pods),
+- reports the host names it is called at, so the Monitor can identify services behind an ingress (2.4+, ASP.NET Core),
 - reports its **resource usage**: CPU, memory, threads; in a container also CPU / memory **limits, throttling, OOM kills**
   and TCP sockets (2.1+),
 - checks **TLS certificates** (expiry, name, trust) of `https://` / TLS targets and measures DNS time (2.1+),

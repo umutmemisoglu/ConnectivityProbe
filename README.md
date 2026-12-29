@@ -236,15 +236,57 @@ env:
 Every pod reports the version of **your application**, not of ConnectivityProbe. Nothing has to be configured:
 
 - **Version:** the greater of `AssemblyInformationalVersion` and `AssemblyVersion` of the assembly that calls `Start`
-  (a `+commit` suffix is removed). Set it the usual way, e.g. `<Version>1.4.0</Version>` in the `.csproj` or
+  (a `+commit` suffix is reported separately, see below). Set it the usual way, e.g. `<Version>1.4.0</Version>` in the `.csproj` or
   `dotnet publish -p:Version=1.4.0` in CI.
 - **Build:** the first 8 characters of the assembly's MVID, a unique id the compiler creates for every build. Two pods
   with the same version but a different build were built separately.
 - **Build date:** the date of the assembly file.
+- **Commit (2.5+):** the git commit the application was built from. The .NET 8+ SDK writes it into
+  `AssemblyInformationalVersion` (`1.0.0+3f9c2a1…`) when the sources are in a git repository. In a Docker build this needs
+  `.git/HEAD`, `.git/config` and `.git/refs` in the build context, so `.dockerignore` must not exclude them. Otherwise the
+  first of these variables that holds a commit is used: `GIT_COMMIT`, `GIT_SHA`, `COMMIT_SHA`, `SOURCE_COMMIT`,
+  `SOURCE_VERSION`, `VCS_REF`.
+- **Image (2.5+):** the container image the pod runs, see below.
+
+So even if the version number is never raised, every deploy can be told apart: `1.0.0 · 2025.12.04-7 · 3f9c2a1`
+(version · image tag · commit).
 
 The Monitor shows the version on every card and, in the application's details window, a versions × networks table. Pods
 that run a different version or build than the rest are highlighted (for example during a rollout, or when a deploy only
 reached one cluster).
+
+### Image (2.5+)
+
+A container cannot see its own image name. On Kubernetes the library therefore reads **its own pod** from the Kubernetes API
+(`GET /api/v1/namespaces/<ns>/pods/<pod>`) with the pod's service account and takes the image (for example
+`registry.example.com/shop/orders-api:2025.12.04-7`) and its digest. This needs permission to get pods, which most clusters
+do not grant by default. It is granted once per namespace:
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: { name: connectivityprobe-read-pods, namespace: shop }
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: { name: connectivityprobe-read-pods, namespace: shop }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: connectivityprobe-read-pods }
+subjects:
+  - { kind: ServiceAccount, name: default, namespace: shop }   # the service account of your pods
+```
+
+Kubernetes cannot limit this to the pod's own definition: with it, the service account can read the definition of every pod in
+the namespace, including environment values written there as plain text. If you do not want that, set an environment variable
+in the deployment instead: `IMAGE`, `IMAGE_NAME`, `CONTAINER_IMAGE` or `DOCKER_IMAGE` for the full name, or `IMAGE_TAG`,
+`IMAGE_VERSION`, `APP_VERSION`, `SERVICE_VERSION`, `OTEL_SERVICE_VERSION`, `DD_VERSION`, `BUILD_NUMBER` or `BUILD_VERSION`
+for the tag only.
+
+Without the permission nothing breaks: one line is written to the console, the version and commit are still reported, and the
+lookup is repeated every 30 minutes. Turn it off with `o.ReadKubernetesImage = false`. Not available on .NET Framework.
 
 ---
 
@@ -484,6 +526,7 @@ ConnectivityProbeAgent.Start(url, key, "Orders API", o =>
 | `SettingsRefreshMinutes` | 10 | How often the settings are read again. |
 | `HealthEnabled` / `HealthPort` | true / 29470 | The ConnectivityProbe health endpoint on its own port (see [Health endpoint](#health-endpoint-and-connection-groups-23)). |
 | `ReportServedHosts` | true | Report the host names the application is called at (ASP.NET Core) so the Monitor can identify the target of other applications' connections (see [Services behind an ingress](#health-endpoint-and-connection-groups-23)). |
+| `ReadKubernetesImage` | true | On Kubernetes, read the image of the own pod from the Kubernetes API (see [Image](#image-25)). |
 | `AddGroup(name, keywords…)` | — | Groups connections in the Monitor by keyword. |
 
 `ConnectivityProbeAgent.Current` returns the running agent (one per process); it exposes `LastContactUtc`, `LastRunUtc`,
@@ -495,10 +538,15 @@ ConnectivityProbeAgent.Start(url, key, "Orders API", o =>
 
 - The library adds **nothing to your application's HTTP pipeline**. It makes outbound HTTP(S) requests to `MonitorUrl`
   and, from 2.3, opens one read-only health endpoint on its own port (`o.HealthEnabled = false` turns it off).
-- It sends: pod name, machine name, process id, IP addresses, OS / .NET version, application name / version / build,
+  On Kubernetes it also reads its own pod from the Kubernetes API (2.5+). The service account token is sent only there, after
+  the server's certificate has been verified with the cluster's CA; of the answer only the container name, image and digest
+  are used. Turn it off with `ReadKubernetesImage = false`.
+- It sends: pod name, machine name, process id, IP addresses, OS / .NET version, application name / version / build /
+  commit, container image,
   cluster fingerprint, namespace, resource figures (CPU, memory, threads, TCP socket counts, network byte counters),
   test results (for TLS connections the server certificate's subject, issuer and dates) and only these environment variables: `POD_NAME`, `POD_NAMESPACE`, `POD_IP`,
-  `NODE_NAME`, `HOSTNAME`, `ASPNETCORE_ENVIRONMENT`, `DOTNET_ENVIRONMENT`, `APP_POOL_ID`. No other variable is ever read.
+  `NODE_NAME`, `HOSTNAME`, `ASPNETCORE_ENVIRONMENT`, `DOTNET_ENVIRONMENT`, `APP_POOL_ID`,
+  and the commit and image variables listed under [Versions and builds](#versions-and-builds). No other variable is sent.
 - The pod tests only the connections that are attached to its application in the Monitor.
 - The Monitor is meant for internal networks: registration is open, and the app key identifies the application but is
   not a password. Publish the Monitor only on the internal network,
@@ -540,6 +588,7 @@ Steps:
 
 | Version | Highlights |
 |---|---|
+| **2.5.0** | The pods report the git commit the application was built from and the container image they run, read from the Kubernetes API or an environment variable; nothing to configure (`ReadKubernetesImage`). |
 | **2.4.0** | Services behind an ingress are identified for sure: the pods report the host names the application is called at (ASP.NET Core, read-only, nothing to configure) and the Monitor matches them with other applications' connection addresses (`ReportServedHosts`). |
 | 2.3.0 | Health endpoint on its own port (`http://<pod-ip>:29470/connectivityprobe/health`) in every kind of application, with a ConnectivityProbe signature; the Monitor checks pod health and whether services use ConnectivityProbe. Connection groups (`o.AddGroup`). |
 | 2.2.0 | Dependencies from settings: give `SettingsUrl` / `SettingsJson` / `Settings` and the databases, queues and services in them are defined in the Monitor automatically (only type, server and port leave the pod), with change tracking and optional protocol-level verification (RabbitMQ, Kafka, MongoDB, Redis, PostgreSQL, SQL Server, Kibana, Elasticsearch...). Monitor: optional MongoDB storage. |

@@ -46,6 +46,25 @@ namespace ConnectivityProbe
         public DateTime? BuildDateUtc { get; set; }
 
         /// <summary>
+        /// Uygulamanın derlendiği git commit'i (2.5+): .NET 8+ SDK'nın AssemblyInformationalVersion'a yazdığı "+&lt;commit&gt;"
+        /// ya da GIT_COMMIT gibi bir ortam değişkeni. Bilinmiyorsa null.
+        /// </summary>
+        public string? Commit { get; set; }
+        /// <summary>Container image'ı (2.5+), ör. registry.example.com/orders-api:1.4.2. Bilinmiyorsa null.</summary>
+        public string? Image { get; set; }
+        /// <summary>Image etiketi (ör. 1.4.2): image referansından ya da IMAGE_TAG gibi bir ortam değişkeninden.</summary>
+        public string? ImageTag { get; set; }
+        /// <summary>Çalışan image'ın digest'i (sha256:...; Kubernetes API'den).</summary>
+        public string? ImageDigest { get; set; }
+        /// <summary>Image bilgisinin kaynağı: kubernetes (pod'un kendi tanımı) ya da env (ortam değişkeni).</summary>
+        public string? ImageSource { get; set; }
+        /// <summary>
+        /// Kubernetes API sorgusunun sonucu: ok, forbidden (service account'un pod okuma yetkisi yok), unauthorized, notFound,
+        /// ambiguous, error. Kubernetes dışında ya da sorgu kapalıysa null.
+        /// </summary>
+        public string? KubernetesApi { get; set; }
+
+        /// <summary>
         /// Kubernetes cluster kimliği: cluster'ın kök sertifikasının (service account ca.crt) parmak izi. Aynı cluster'daki tüm
         /// pod'larda aynı, farklı cluster'larda farklıdır. Kubernetes dışında (ör. IIS sunucusu) null; Monitor o zaman pod'ları
         /// bildirimin geldiği ağ adresine göre gruplar.
@@ -114,13 +133,14 @@ namespace ConnectivityProbe
                 Namespace = ReadText(Path.Combine(ServiceAccountDirectory, "namespace")),
             };
 
+            var informational = app?.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
             if (app != null)
             {
-                identity.AppVersion = PickVersion(
-                    app.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion, app.GetName().Version);
+                identity.AppVersion = PickVersion(informational, app.GetName().Version);
                 identity.BuildId = BuildIdOf(app);
                 identity.BuildDateUtc = BuildDateOf(app);
             }
+            ReleaseInfo.Apply(identity, informational, System.Environment.GetEnvironmentVariable);
 
             foreach (var name in EnvironmentVariables)
             {

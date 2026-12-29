@@ -1,5 +1,36 @@
 # Changelog / Değişiklik geçmişi
 
+## 2.5.0
+
+### English
+
+**Every deploy can be told apart, even if the version number never changes.**
+
+- The pods report the git commit the application was built from (`PodIdentity.Commit`): the `+<commit>` the .NET 8+ SDK
+  writes into `AssemblyInformationalVersion`, or a variable such as `GIT_COMMIT`.
+- The pods report the container image they run (`Image`, `ImageTag`, `ImageDigest`, `ImageSource`). On Kubernetes the pod reads
+  its own definition from the Kubernetes API with its service account; this needs permission to get pods. Without it the image
+  is taken from a variable such as `IMAGE` or `IMAGE_TAG`, if there is one. The server certificate is verified with the
+  cluster's CA and only the container name, image and digest are used.
+- `PodIdentity.KubernetesApi` tells how the lookup ended (`ok`, `forbidden`, ...). The health endpoint also returns `commit` and
+  `imageTag`.
+- Option `ReadKubernetesImage` (default `true`). On Kubernetes the first report may wait up to 5 seconds for the lookup; the
+  application itself does not wait.
+
+### Türkçe
+
+**Sürüm numarası hiç değişmese bile her deploy ayırt edilir.**
+
+- Pod'lar uygulamanın derlendiği git commit'ini bildirir (`PodIdentity.Commit`): .NET 8+ SDK'nın
+  `AssemblyInformationalVersion`'a yazdığı `+<commit>` ya da `GIT_COMMIT` gibi bir ortam değişkeni.
+- Pod'lar çalıştırdıkları container image'ını bildirir (`Image`, `ImageTag`, `ImageDigest`, `ImageSource`). Kubernetes'te pod
+  kendi tanımını service account'uyla Kubernetes API'den okur; bunun için pod okuma yetkisi gerekir. Yetki yoksa image, varsa
+  `IMAGE` ya da `IMAGE_TAG` gibi bir ortam değişkeninden alınır. Sunucu sertifikası cluster'ın CA'sıyla doğrulanır; yalnızca
+  container adı, image ve digest kullanılır.
+- `PodIdentity.KubernetesApi` sorgunun sonucunu verir (`ok`, `forbidden`, ...). Health ucu `commit` ve `imageTag` da döner.
+- Ayar: `ReadKubernetesImage` (varsayılan `true`). Kubernetes'te ilk bildirim bu sorgu için en fazla 5 saniye bekleyebilir;
+  uygulamanın kendisi beklemez.
+
 ## 2.4.0
 
 ### English

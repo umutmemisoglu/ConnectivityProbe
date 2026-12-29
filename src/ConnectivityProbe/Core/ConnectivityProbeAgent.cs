@@ -99,7 +99,7 @@ namespace ConnectivityProbe
         // varsa Degraded, yoksa Healthy. Uygulama anahtarı (kimlik doğrulamada kullanıldığı için) cevaba konmaz.
         private string HealthJson()
         {
-            var identity = PodIdentityBuilder.Build(_app, _options.AppName);
+            var identity = BuildIdentity();
             var body = new Dictionary<string, object?>
             {
                 ["connectivityProbe"] = ProbeInfo.Version,
@@ -108,6 +108,8 @@ namespace ConnectivityProbe
                 ["appName"] = identity.AppName,
                 ["appVersion"] = identity.AppVersion,
                 ["buildId"] = identity.BuildId,
+                ["commit"] = identity.Commit,
+                ["imageTag"] = identity.ImageTag,
                 ["instanceId"] = identity.InstanceId,
                 ["machineName"] = identity.MachineName,
                 ["startedAtUtc"] = identity.StartedAtUtc,
@@ -142,6 +144,9 @@ namespace ConnectivityProbe
 
             // Uygulamanın çağrıldığı adresler (ASP.NET Core'da gelen isteklerin Host değeri; isteğe dokunulmaz).
             if (options.ReportServedHosts) _served = ServedHosts.Start();
+
+            // Kubernetes'teysek pod'un image'ı API'den okunur (yalnızca kendi pod'u; yetki yoksa atlanır).
+            if (options.ReadKubernetesImage) _kube = KubernetesEnvironment.Detect(PodIdentityBuilder.ServiceAccountDirectory);
 
             _loop = Task.Run(() => LoopAsync(_stop.Token));
         }
@@ -261,10 +266,20 @@ namespace ConnectivityProbe
             int failures = 0;
             bool everConnected = false;
 
+            // İlk bildirimde image bilgisi de olsun diye Kubernetes API'ye bir kez (en fazla birkaç saniye) bakılır; Monitor'de
+            // sürüm etiketi sonradan değişip pod'lar kısa süre "farklı sürüm" görünmesin.
+            if (_kube != null)
+            {
+                try { await LookupImageAsync(ct).ConfigureAwait(false); }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
+            }
+
             while (!ct.IsCancellationRequested)
             {
-                // step 0: Ayarlar verildiyse zamanı geldiğinde arka planda yeniden okunur (bildirimi geciktirmez).
+                // step 0: Ayarlar verildiyse zamanı geldiğinde arka planda yeniden okunur (bildirimi geciktirmez). Image
+                //         okunamadıysa (ör. yetki sonradan verildi) arada bir yeniden denenir.
                 StartSettingsRefreshIfDue(ct);
+                StartImageLookupIfDue(ct);
 
                 // step 1: Bildirim (ilkinde kayıt) gönderiyoruz; varsa son test sonuçları da gider. Yanıtta tanımlar ve test aralığı gelir.
                 Assignment? assignment = null;
@@ -542,6 +557,47 @@ namespace ConnectivityProbe
             return kept;
         }
 
+        // ------------------------------------------------------------------ Kubernetes API: image
+
+        private readonly KubernetesEnvironment? _kube;
+        private KubernetesImageResult? _image;
+        private Task? _imageTask;
+        private DateTime _nextImageLookupUtc = DateTime.MaxValue;
+
+        private void StartImageLookupIfDue(CancellationToken ct)
+        {
+            if (_kube == null || DateTime.UtcNow < _nextImageLookupUtc) return;
+            if (_imageTask != null && !_imageTask.IsCompleted) return;
+            _nextImageLookupUtc = DateTime.MaxValue;
+            _imageTask = Task.Run(() => LookupImageAsync(ct), ct);
+        }
+
+        // Image bir kez okununca bir daha sorulmaz (çalışan container'ın image'ı değişmez). Yetki yoksa 30 dakikada, diğer
+        // hatalarda 5 dakikada bir yeniden denenir. Durum değiştiğinde konsola tek satır yazılır.
+        private async Task LookupImageAsync(CancellationToken ct)
+        {
+            var result = await KubernetesImage.LookupAsync(_kube!, TimeSpan.FromSeconds(5), ct).ConfigureAwait(false);
+            var previous = Volatile.Read(ref _image);
+            if (result.Status != "ok" && previous?.Status == "ok") return;   // olmaz ama: okunmuş image'ı kaybetmeyelim
+            Volatile.Write(ref _image, result);
+            _nextImageLookupUtc = result.Status == "ok" ? DateTime.MaxValue
+                : DateTime.UtcNow + (result.Status == "forbidden" || result.Status == "unauthorized" ? TimeSpan.FromMinutes(30) : TimeSpan.FromMinutes(5));
+
+            if (previous?.Status == result.Status) return;
+            if (result.Status == "ok") Say("Image: " + (result.Image ?? "?") + (result.Container != null ? " (container " + result.Container + ")" : "") + ".");
+            else if (result.Status == "forbidden")
+                Say("Image could not be read from the Kubernetes API: the service account is not allowed to get pods (see README, \"Image\").");
+            else Say("Image could not be read from the Kubernetes API: " + (result.Error ?? result.Status) + ".");
+        }
+
+        // Pod kimliği + (varsa) Kubernetes API'den okunan image.
+        private PodIdentity BuildIdentity()
+        {
+            var identity = PodIdentityBuilder.Build(_app, _options.AppName);
+            KubernetesImage.Apply(identity, Volatile.Read(ref _image));
+            return identity;
+        }
+
         // ------------------------------------------------------------------ Monitor ile iletişim
 
         private readonly ResourceSampler _resources = new ResourceSampler();
@@ -562,7 +618,7 @@ namespace ConnectivityProbe
 
         private async Task<Assignment> ReportAsync(AgentRun? run, CancellationToken ct)
         {
-            var identity = PodIdentityBuilder.Build(_app, _options.AppName);
+            var identity = BuildIdentity();
             identity.PrimaryAddress = PrimaryAddress(identity.LocalAddresses);
             identity.HealthPort = _health?.Port;
             var report = new AgentReport
